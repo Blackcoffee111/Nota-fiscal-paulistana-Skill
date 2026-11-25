@@ -260,9 +260,9 @@ def calcular_tipo_retencao(pis_retido, cofins_retido, csll_retido):
     return 0
 
 
-def construir_xml_lote(config, nota, assinatura_rps):
+def calcular_retencoes(config, nota):
     """
-    Constrói o XML `<PedidoEnvioLoteRPS>` e seus elementos internos.
+    Calcula PIS/COFINS/IR/CSLL/INSS e monta a discriminação final.
 
     A partir de 2026 (config.pcc_2026.habilitado=true), aplica as novas regras
     da Prefeitura SP para PIS/COFINS/CSLL:
@@ -270,6 +270,9 @@ def construir_xml_lote(config, nota, assinatura_rps):
       - ValorCSLL passa a ser a SOMA das retenções PIS+COFINS+CSLL (PCC/CRF)
       - Novo campo TipoRetencao identifica o tipo de retenção (0, 3-9)
     Quando pcc_2026.habilitado=false, mantém comportamento legado (v1).
+    Retorna dict com os valores que vão no XML (v_pis, v_cofins, v_inss, v_ir,
+    v_csll, tipo_retencao) e a discriminação final (com a linha "Retenções
+    Federais" e a mensagem padrão). Compartilhada pelos Layouts 1 e 2.
     """
     # Lógica de cálculo de Retenções
     calcular = nota.get('calcular_retencoes', False)
@@ -372,11 +375,6 @@ def construir_xml_lote(config, nota, assinatura_rps):
         v_csll_xml = v_csll_retido
         tipo_retencao = None  # campo não emitido
 
-    # Aliases para compatibilidade com o template f-string existente
-    v_pis = v_pis_xml
-    v_cofins = v_cofins_xml
-    v_csll = v_csll_xml
-
     texto_disc = str(nota.get('discriminacao', '')).strip()
     if itens_retencao and "Retenções Federais" not in texto_disc:
         texto_disc += " | Retenções Federais: " + " / ".join(itens_retencao)
@@ -386,6 +384,20 @@ def construir_xml_lote(config, nota, assinatura_rps):
         texto_disc += f" | {msg_padrao}"
         
     texto_disc = texto_disc.strip(' |')
+
+    return {
+        'v_pis': v_pis_xml, 'v_cofins': v_cofins_xml, 'v_inss': v_inss,
+        'v_ir': v_ir, 'v_csll': v_csll_xml, 'tipo_retencao': tipo_retencao,
+        'discriminacao': texto_disc,
+    }
+
+
+def construir_xml_lote(config, nota, assinatura_rps):
+    """Constrói o XML `<PedidoEnvioLoteRPS>` (Layout 1). Retenções: ver calcular_retencoes()."""
+    r = calcular_retencoes(config, nota)
+    v_pis, v_cofins, v_inss = r['v_pis'], r['v_cofins'], r['v_inss']
+    v_ir, v_csll, tipo_retencao = r['v_ir'], r['v_csll'], r['tipo_retencao']
+    texto_disc = r['discriminacao']
 
     xml_template = f"""<PedidoEnvioLoteRPS xmlns="http://www.prefeitura.sp.gov.br/nfe" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
         <Cabecalho xmlns="" Versao="1">
@@ -488,6 +500,24 @@ def assinar_lote(xml_str, chave_pem, cert_pem):
     return xml.replace('\n', '').replace('\r', '')
 
 
+def aplicar_data_emissao(nota):
+    """Salvaguarda da data de emissao (evita RPS com data desatualizada).
+
+    data_emissao e OPCIONAL: se ausente/vazia, usa a data de HOJE (uso seguro).
+    Se vier preenchida e for diferente de hoje, avisa em stderr (aparece mesmo
+    com --json-out) — pode ser intencional (RPS retroativo), mas alerta contra
+    reaproveitar um payload antigo, que muda competencia e vencimento do ISS.
+    Compartilhada pelos Layouts 1 e 2.
+    """
+    _hoje = datetime.now().strftime('%Y-%m-%d')
+    if not nota.get('data_emissao'):
+        nota['data_emissao'] = _hoje
+    elif str(nota['data_emissao'])[:10] != _hoje:
+        print(f"AVISO: data_emissao do RPS = {nota['data_emissao']}, mas hoje e {_hoje}. "
+              f"Confirme se a data retroativa e intencional (competencia/vencimento do ISS mudam).",
+              file=sys.stderr)
+
+
 def emitir_nota(config_file, dados_file, modo, dry_run=False):
     log("=" * 60)
     if dry_run:
@@ -498,20 +528,7 @@ def emitir_nota(config_file, dados_file, modo, dry_run=False):
 
     config = carrega_config(config_file)
     nota = carrega_dados_nota(dados_file)
-
-    # --- Salvaguarda da data de emissao (evita RPS com data desatualizada) ---
-    # data_emissao e OPCIONAL: se ausente/vazia, usa a data de HOJE (uso seguro).
-    # Se vier preenchida e for diferente de hoje, avisa em stderr (aparece mesmo
-    # com --json-out) — pode ser intencional (RPS retroativo), mas alerta contra
-    # reaproveitar um payload antigo, que muda competencia e vencimento do ISS.
-    _hoje = datetime.now().strftime('%Y-%m-%d')
-    if not nota.get('data_emissao'):
-        nota['data_emissao'] = _hoje
-    elif str(nota['data_emissao'])[:10] != _hoje:
-        print(f"AVISO: data_emissao do RPS = {nota['data_emissao']}, mas hoje e {_hoje}. "
-              f"Confirme se a data retroativa e intencional (competencia/vencimento do ISS mudam).",
-              file=sys.stderr)
-    # -------------------------------------------------------------------------
+    aplicar_data_emissao(nota)
 
     with open(config['certificado'], "rb") as f:
         p12_dados = f.read()

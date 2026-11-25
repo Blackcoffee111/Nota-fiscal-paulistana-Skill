@@ -128,13 +128,13 @@ Sempre que o usuário solicitar uma ação financeira pela primeira vez (ou se n
 >    > *• **Layout 2** — já com IBS/CBS (Reforma). Em 2026 os valores são informativos, você não paga nada a mais; vira obrigatório em 2027 (bom 'ensaio').*
 >    > *Qual prefere?"*
 >
-> Se o usuário fixar uma preferência ("sempre Layout 2"), **grave** `"layout_preferido"` no `config.json` e pare de perguntar. Se pedir recomendação, sugira a **abordagem híbrida** (emitir real no Layout 1 + testar o Layout 2 em `--modo teste`). Para o Layout 2, confirme o enquadramento fiscal antes da 1ª emissão real (Seção 7).
+> Se o usuário (ou o contador dele) fixar uma preferência ("sempre Layout 2", "emitir com IBS/CBS"), **grave** `"layout_preferido": "2"` no `config.json` e pare de perguntar. Se pedir recomendação, sugira a **abordagem híbrida** (emitir real no Layout 1 + testar o Layout 2 em `--modo teste`). Para o Layout 2, confirme o enquadramento fiscal antes da 1ª emissão real (Seção 7).
 >
 > **Layout 1 → `emitir_nfse.py`** (este fluxo). **Layout 2 → `emitir_nfse_v2.py`** (Seção 7 para payload e códigos). As 6 etapas abaixo valem para os dois.
 
 **1. Recepção do pedido:** o usuário pede a nota (valor e tomador). Ex.: "Nota de 1500 para a AMIL". Resolva o PASSO ZERO antes de prosseguir.
 
-**2. Triagem (`tomadores.json`):** leia o cadastro. Se o tomador já existe, puxe CNPJ, endereço e e-mail de lá. Se for novo, peça os dados faltantes.
+**2. Triagem (`tomadores.json`):** leia o cadastro. Se o tomador já existe, puxe CNPJ, endereço e e-mail de lá. Se o cadastro tiver `municipio_prestacao` (IBGE), copie-o para o JSON da nota: o serviço é prestado fisicamente em outra cidade, e esse valor sobrepõe o do `config.json` no `<cLocPrestacao>` do Layout 2 (o ISS continua no município do prestador, via `TributacaoRPS`). Se for novo, peça os dados faltantes.
 
 **3. Simulação financeira (esboço):** calcule os impostos cruzando com o `config.json` e apresente um esboço claro:
 
@@ -158,7 +158,7 @@ Sempre que o usuário solicitar uma ação financeira pela primeira vez (ou se n
 
 **5. Emissão e RPS:**
 - Leia o `contador_rps.txt` para pegar o próximo número X.
-- Gere `/tmp/dados_rps_X.json` (Seção 2; no Layout 2 use `valor_final_cobrado` no lugar de `valor_servicos`).
+- Gere `/tmp/dados_rps_X.json` (Seção 2 — o mesmo payload serve aos dois layouts; `valor_servicos` = valor BRUTO).
 - Execute conforme o layout do PASSO ZERO:
   - **Layout 1:** `python emitir_nfse.py --modo producao --dados /tmp/dados_rps_X.json --json-out`
   - **Layout 2:** `python emitir_nfse_v2.py --modo producao --dados /tmp/dados_rps_X.json --json-out`
@@ -310,12 +310,14 @@ python emitir_nfse_v2.py --modo producao --dados nota.json --json-out # emissão
 ```
 O script **valida o XML contra o XSD oficial** (`schemas_oficiais_sp/xsd_completo/`) antes de enviar — corrija erros de estrutura antes de gastar requisição.
 
-### Diferenças do payload (v2)
-O RPS v2 **não tem** `valor_servicos`. Use:
-- `valor_final_cobrado` (valor total da nota, com tributos) — substitui `valor_servicos`
-- `valor_pis`, `valor_cofins`, `valor_inss`, `valor_ir`, `valor_csll` (já calculados; o script aplica a regra de fonte pagadora PJ da Seção 2)
-- `valor_ipi` (0 p/ serviços), `exigibilidade_suspensa` (0), `pagamento_parcelado_antecipado` (0)
-- Os códigos IBSCBS (`nbs`, `c_ind_op`, `cclasstrib`) vêm do `config.json` → bloco `ibscbs`
+### Payload (v2) — o MESMO JSON do Layout 1
+O `emitir_nfse_v2.py` aceita **o mesmo payload da Seção 2**, sem adaptação:
+- `valor_servicos` = valor **BRUTO** da nota (não subtrair retenções). Vira o `<ValorFinalCobrado>` do XML (o RPS v2 não tem `<ValorServicos>`). `valor_final_cobrado` também é aceito.
+- `"calcular_retencoes": true` → mesmo cálculo do Layout 1 (`calcular_retencoes()` em `emitir_nfse.py`): regra PCC 2026, piso de R$ 10, retenção só com fonte pagadora PJ (tomador PJ **ou** intermediário), linha "Retenções Federais" na discriminação. No v2 os 5 campos (`ValorPIS/COFINS/INSS/IR/CSLL`) são obrigatórios e saem `0.00` quando não há valor.
+- `data_emissao` omitida = hoje (mesma salvaguarda do Layout 1).
+- Bloco `intermediario` (tomador não identificado + intermediário PJ) funciona igual ao Layout 1.
+- `valor_ipi` (0 p/ serviços), `exigibilidade_suspensa` (0), `pagamento_parcelado_antecipado` (0) — opcionais, padrão 0.
+- Os códigos IBSCBS (`nbs`, `c_ind_op`, `cclasstrib`) e o município da prestação (`municipio_prestacao`, IBGE) vêm do `config.json` → bloco `ibscbs`. Um `municipio_prestacao` no JSON da nota sobrepõe o do config.
 
 ### 🔎 Como achar os códigos NBS / cIndOp / cClassTrib
 São 3 códigos que classificam o serviço para o IBS/CBS. Busque-os assim:
@@ -335,12 +337,15 @@ for r in ws.iter_rows(values_only=True):
         print(r[0], '| NBS', r[2], '| cIndOp', r[6], '| cClassTrib', r[8])
 ```
 
-### Valores já validados (MEDICINA — item 04.01, no config por padrão)
+### Valores já validados (MEDICINA — item 04.01)
 | Campo | Valor | Significado |
 |---|---|---|
 | `nbs` | `123012200` | Serviços médicos especializados (NBS 1.2301.22.00) |
-| `c_ind_op` | `030101` | Local de incidência: local da prestação |
+| `c_ind_op` | `030101` (Anexo VIII) ou o que o **contador** indicar (ex.: `030104`) | Serviço prestado fisicamente sobre a pessoa; o sufixo define o local de incidência |
 | `cclasstrib` | `200029` | Saúde humana (Anexo III) — **com redução de alíquota** |
+| `municipio_prestacao` | `3550308` | IBGE de São Paulo (campo `<cLocPrestacao>`) |
+
+> **Prioridade:** se o contador do usuário mandou um passo a passo com códigos, **ele prevalece** sobre o Anexo VIII — grave os códigos dele no bloco `ibscbs` do `config.json`. Ambos `030101` e `030104` foram aceitos pela homologação de SP.
 
 > ⚠️ **Saúde não é tributação integral.** Use `cClassTrib 200029` (redução ~60%), nunca `000001`. Os itens 04.01 (medicina) e 04.03 (clínica/hospital) têm a **mesma tributação** — muda só o NBS. Veterinária (05.01) é diferente (`200052`, redução 30%); planos de saúde (04.22) usam regime próprio (`820001`).
 

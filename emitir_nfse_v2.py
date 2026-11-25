@@ -49,6 +49,7 @@ import emitir_nfse as v1
 from emitir_nfse import (
     formata_valor, limpa_documento, carrega_config, carrega_dados_nota,
     processar_resposta, assinar_lote, log,
+    calcular_retencoes, aplicar_data_emissao,
 )
 
 load_dotenv(override=True)
@@ -205,31 +206,16 @@ def construir_xml_lote_v2(config, nota, assinatura_rps):
     v_final = (nota.get('valor_final_cobrado') or nota.get('valor_inicial_cobrado')
                or nota.get('valor_servicos', 0))
 
-    # REGRA FISCAL (proteção defensiva): retenção na fonte (IRRF, INSS, e a
-    # soma PCC no ValorCSLL) ocorre quando a FONTE PAGADORA é PJ:
-    #   (a) o TOMADOR, se PJ (indicador 2); OU
-    #   (b) o INTERMEDIÁRIO do serviço, quando houver (retém mesmo sem tomador
-    #       identificado — indicador 3).
-    # PF (1) ou exterior (4) SEM intermediário NÃO retêm. O débito próprio
-    # (ValorPIS/ValorCOFINS) é SEMPRE mantido, independe do tomador.
-    # Override: "tomador_retem": true/false no JSON (ex.: PJ do Simples).
-    tomador_eh_pj = nota.get('indicador_tomador') == 2
-    tem_intermediario = bool(limpa_documento(nota.get('intermediario', {}).get('cnpj', '')))
-    fonte_pagadora_pj = tomador_eh_pj or tem_intermediario
-    tomador_retem = nota.get('tomador_retem', fonte_pagadora_pj)
-    v_pis = nota.get('valor_pis', 0)        # débito próprio — sempre
-    v_cofins = nota.get('valor_cofins', 0)  # débito próprio — sempre
-    v_inss = nota.get('valor_inss', 0) if tomador_retem else 0
-    v_ir = nota.get('valor_ir', 0) if tomador_retem else 0
-    v_csll = nota.get('valor_csll', 0) if tomador_retem else 0
-    if not tomador_retem and (nota.get('valor_ir') or nota.get('valor_csll') or nota.get('valor_inss')):
-        log("⚠️  Sem fonte pagadora PJ (tomador PF e sem intermediário): retenções IRRF/INSS/CSLL zeradas. Débito próprio PIS/COFINS mantido.")
-
-    # Discriminação (sem acentos/quebras — regra anti-erro 1057)
-    texto_disc = str(nota.get('discriminacao', '')).strip()
-    msg = config.get('mensagem_padrao', '').strip()
-    if msg and msg not in texto_disc:
-        texto_disc = (texto_disc + ' | ' + msg).strip(' |')
+    # Retenções: MESMO cálculo do Layout 1 (calcular_retencoes em emitir_nfse.py):
+    # "calcular_retencoes": true no JSON, regra PCC 2026 (ValorPIS/ValorCOFINS =
+    # débito próprio; ValorCSLL = soma PIS+COFINS+CSLL retidos), piso de R$ 10
+    # (IRRF e CSRF), retenção só com fonte pagadora PJ (tomador PJ ou
+    # intermediário), linha "Retenções Federais" + mensagem padrão na
+    # discriminação. No Layout 2 os 5 campos são obrigatórios (0.00 quando não há).
+    r = calcular_retencoes(config, nota)
+    v_pis, v_cofins, v_inss = r['v_pis'], r['v_cofins'], r['v_inss']
+    v_ir, v_csll = r['v_ir'], r['v_csll']
+    texto_disc = r['discriminacao']
 
     # Bloco do tomador
     tomador_doc = ''
@@ -258,6 +244,25 @@ def construir_xml_lote_v2(config, nota, assinatura_rps):
         )
 
     email_xml = f"<EmailTomador>{_esc(nota['email_tomador'][:75])}</EmailTomador>" if nota.get('email_tomador') else ''
+
+    # Intermediário de serviço (ex.: operadora que paga, tomador não identificado).
+    # Ordem no XSD v02: EmailTomador → CPFCNPJIntermediario →
+    # InscricaoMunicipalIntermediario → ISSRetidoIntermediario →
+    # EmailIntermediario → Discriminacao. Sem intermediário, nenhuma tag.
+    inter = nota.get('intermediario', {})
+    cnpj_inter = limpa_documento(inter.get('cnpj', ''))
+    inter_xml = ''
+    if cnpj_inter:
+        tag_inter = 'CNPJ' if len(cnpj_inter) == 14 else 'CPF'
+        inter_xml = f'<CPFCNPJIntermediario><{tag_inter}>{cnpj_inter}</{tag_inter}></CPFCNPJIntermediario>'
+        im_inter = str(inter.get('inscricao_municipal', '')).strip()
+        if im_inter:
+            inter_xml += f'<InscricaoMunicipalIntermediario>{im_inter}</InscricaoMunicipalIntermediario>'
+        inter_xml += ('<ISSRetidoIntermediario>'
+                      + ('true' if inter.get('iss_retido', False) else 'false')
+                      + '</ISSRetidoIntermediario>')
+        if inter.get('email'):
+            inter_xml += f"<EmailIntermediario>{_esc(inter['email'][:75])}</EmailIntermediario>"
 
     grupo_ibscbs = construir_grupo_ibscbs(config, nota)
 
@@ -298,6 +303,7 @@ def construir_xml_lote_v2(config, nota, assinatura_rps):
         f'{razao_xml}'
         f'{end_xml}'
         f'{email_xml}'
+        f'{inter_xml}'
         f'<Discriminacao>{_esc(texto_disc[:2000])}</Discriminacao>'
         # ValorInicialCobrado/ValorFinalCobrado são <xs:choice> — só UM.
         # O WS exige ValorFinalCobrado (valor total da nota, com tributos) — erro 640 se usar Inicial.
@@ -341,6 +347,12 @@ def emitir_nota_v2(config_file, dados_file, modo, dry_run=False, validar=True):
 
     config = carrega_config(config_file)
     nota = carrega_dados_nota(dados_file)
+    aplicar_data_emissao(nota)   # data_emissao omitida = hoje (mesma regra do Layout 1)
+    # Payload único para os 2 layouts: valor_servicos (BRUTO) é a base das
+    # retenções e vira o ValorFinalCobrado. Aceita também valor_final_cobrado.
+    if not nota.get('valor_servicos'):
+        nota['valor_servicos'] = (nota.get('valor_final_cobrado')
+                                  or nota.get('valor_inicial_cobrado') or 0)
 
     senha = os.environ.get("NFSE_CERT_PASSWORD") or config.get('senha_certificado', '')
     if not senha:
