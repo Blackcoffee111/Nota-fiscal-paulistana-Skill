@@ -7,7 +7,7 @@ import argparse
 import tempfile
 import requests
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 from xml.dom.minidom import parseString
 from decimal import Decimal, ROUND_HALF_UP
 from dotenv import load_dotenv
@@ -260,6 +260,36 @@ def calcular_tipo_retencao(pis_retido, cofins_retido, csll_retido):
     return 0
 
 
+# ─── Transição PIS/COFINS → CBS (2027) ───
+# EC 132/2023 (art. 126) e LC 214/2025: a CBS substitui o PIS e a COFINS a partir
+# de 01/01/2027. A retenção na fonte (Lei 10.833/2003, art. 30) acontece no
+# PAGAMENTO, não na emissão: pago a partir dessa data, só a CSLL continua retida
+# (o IRRF não muda), mesmo que a nota tenha sido emitida em 2026. Já o débito
+# próprio de PIS/COFINS segue a data de EMISSÃO: nota de 2026 continua com ele,
+# mesmo paga em 2027; nota emitida a partir de 2027 sai com zero.
+# A data pode ser sobreposta em config.pcc_2026.fim_pis_cofins.
+FIM_PIS_COFINS_PADRAO = '2027-01-01'
+
+
+def _ler_data(valor, campo):
+    """Lê 'AAAA-MM-DD' (aceita hora depois) ou 'DD/MM/AAAA' e devolve um date."""
+    texto = str(valor).strip()[:10]
+    for formato in ('%Y-%m-%d', '%d/%m/%Y'):
+        try:
+            return datetime.strptime(texto, formato).date()
+        except ValueError:
+            continue
+    raise ValueError(f"{campo} inválida: {valor!r} (use AAAA-MM-DD ou DD/MM/AAAA)")
+
+
+def _fmt_data(d):
+    return d.strftime('%d/%m/%Y')
+
+
+def _fmt_aliq(valor):
+    return f"{Decimal(str(valor)).normalize():f}".replace('.', ',') + '%'
+
+
 def calcular_retencoes(config, nota):
     """
     Calcula PIS/COFINS/IR/CSLL/INSS e monta a discriminação final.
@@ -270,9 +300,15 @@ def calcular_retencoes(config, nota):
       - ValorCSLL passa a ser a SOMA das retenções PIS+COFINS+CSLL (PCC/CRF)
       - Novo campo TipoRetencao identifica o tipo de retenção (0, 3-9)
     Quando pcc_2026.habilitado=false, mantém comportamento legado (v1).
+
+    Transição de 2027 (ver FIM_PIS_COFINS_PADRAO): a retenção de PIS/COFINS
+    segue `data_pagamento` (opcional no JSON da nota; sem ela, vale a data de
+    emissão) e o débito próprio de PIS/COFINS segue `data_emissao`.
+
     Retorna dict com os valores que vão no XML (v_pis, v_cofins, v_inss, v_ir,
-    v_csll, tipo_retencao) e a discriminação final (com a linha "Retenções
-    Federais" e a mensagem padrão). Compartilhada pelos Layouts 1 e 2.
+    v_csll, tipo_retencao), a discriminação final (com a linha "Retenções
+    Federais" e a mensagem padrão) e os dados do rascunho (datas, regra
+    aplicada, valores retidos, líquido e avisos). Compartilhada pelos Layouts 1 e 2.
     """
     # Lógica de cálculo de Retenções
     calcular = nota.get('calcular_retencoes', False)
@@ -283,12 +319,26 @@ def calcular_retencoes(config, nota):
 
     val_servicos = Decimal(str(nota['valor_servicos']))
 
+    # --- Datas: emissão decide o débito próprio; pagamento decide a retenção ---
+    fim_pis_cofins = _ler_data(pcc_2026.get('fim_pis_cofins', FIM_PIS_COFINS_PADRAO),
+                               'pcc_2026.fim_pis_cofins')
+    d_emissao = _ler_data(nota.get('data_emissao') or datetime.now().strftime('%Y-%m-%d'),
+                          'data_emissao')
+    pagamento_informado = bool(nota.get('data_pagamento'))
+    d_pagamento = (_ler_data(nota['data_pagamento'], 'data_pagamento')
+                   if pagamento_informado else d_emissao)
+    pis_cofins_extintos_na_emissao = d_emissao >= fim_pis_cofins
+    pis_cofins_extintos_no_pagamento = d_pagamento >= fim_pis_cofins
+
     # --- Débitos próprios (PCC 2026) — independem de retenção ---
     debito_cfg = pcc_2026.get('debito_proprio', {})
     aliq_pis_debito = Decimal(str(debito_cfg.get('pis', retencoes.get('pis', 0))))
     aliq_cofins_debito = Decimal(str(debito_cfg.get('cofins', retencoes.get('cofins', 0))))
     v_pis_debito = (val_servicos * aliq_pis_debito / 100).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     v_cofins_debito = (val_servicos * aliq_cofins_debito / 100).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    if pis_cofins_extintos_na_emissao:
+        v_pis_debito = Decimal('0.00')
+        v_cofins_debito = Decimal('0.00')
 
     # --- Retenções (legado) — calculadas independente do PCC 2026 ---
     v_pis_retido = Decimal('0.00')
@@ -315,10 +365,12 @@ def calcular_retencoes(config, nota):
     fonte_pagadora_pj = tomador_eh_pj or tem_intermediario
     tomador_retem = nota.get('tomador_retem', fonte_pagadora_pj)
 
+    abaixo_piso_csrf = abaixo_piso_irrf = False
     if calcular and retencoes and tomador_retem:
-        if retencoes.get('pis', 0) > 0:
+        # PIS/COFINS só são retidos em pagamento anterior a FIM_PIS_COFINS
+        if retencoes.get('pis', 0) > 0 and not pis_cofins_extintos_no_pagamento:
             v_pis_retido = (val_servicos * Decimal(str(retencoes['pis'])) / 100).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        if retencoes.get('cofins', 0) > 0:
+        if retencoes.get('cofins', 0) > 0 and not pis_cofins_extintos_no_pagamento:
             v_cofins_retido = (val_servicos * Decimal(str(retencoes['cofins'])) / 100).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         if retencoes.get('inss', 0) > 0:
             v_inss = (val_servicos * Decimal(str(retencoes['inss'])) / 100).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -332,10 +384,13 @@ def calcular_retencoes(config, nota):
         limite_irrf = Decimal(str(limites.get('irrf', 10.0)))
 
         if v_ir <= limite_irrf:
+            abaixo_piso_irrf = v_ir > 0
             v_ir = Decimal('0.00')
 
+        # Em pagamento a partir de 2027 a soma é só a CSLL: o piso vale para ela sozinha
         soma_csrf = v_pis_retido + v_cofins_retido + v_csll_retido
         if soma_csrf <= limite_csrf:
+            abaixo_piso_csrf = soma_csrf > 0
             v_pis_retido = Decimal('0.00')
             v_cofins_retido = Decimal('0.00')
             v_csll_retido = Decimal('0.00')
@@ -357,7 +412,8 @@ def calcular_retencoes(config, nota):
         # Layout SP 2026 (regra nova):
         #   ValorPIS    = débito próprio (sempre)
         #   ValorCOFINS = débito próprio (sempre)
-        #   ValorCSLL   = soma das retenções PCC (4,65% quando retido)
+        #   ValorCSLL   = soma das retenções PCC (4,65% quando retido; com
+        #                 pagamento a partir de 2027, só a CSLL de 1%)
         v_pis_xml = v_pis_debito
         v_cofins_xml = v_cofins_debito
         v_pcc_retido_total = v_pis_retido + v_cofins_retido + v_csll_retido
@@ -385,11 +441,90 @@ def calcular_retencoes(config, nota):
         
     texto_disc = texto_disc.strip(' |')
 
+    # --- Dados do rascunho: regra aplicada, líquido e avisos ---
+    if not calcular:
+        regra = 'sem retenção (calcular_retencoes ausente ou false)'
+    elif not retencoes or not tomador_retem:
+        regra = 'sem retenção (a fonte pagadora não é PJ, ou tomador_retem=false)'
+    elif pis_cofins_extintos_no_pagamento:
+        regra = (f"pagamento a partir de {_fmt_data(fim_pis_cofins)}: "
+                 f"só CSLL {_fmt_aliq(retencoes.get('csll', 0))} + IRRF {_fmt_aliq(retencoes.get('ir', 0))} "
+                 f"(PIS/COFINS extintos, sem retenção)")
+    else:
+        aliq_pcc = sum(Decimal(str(retencoes.get(k, 0))) for k in ('pis', 'cofins', 'csll'))
+        regra = (f"pagamento até {_fmt_data(fim_pis_cofins - timedelta(days=1))}: "
+                 f"PIS {_fmt_aliq(retencoes.get('pis', 0))} + COFINS {_fmt_aliq(retencoes.get('cofins', 0))} "
+                 f"+ CSLL {_fmt_aliq(retencoes.get('csll', 0))} (PCC {_fmt_aliq(aliq_pcc)}) "
+                 f"+ IRRF {_fmt_aliq(retencoes.get('ir', 0))}")
+    if abaixo_piso_csrf:
+        regra += '; PIS/COFINS/CSLL abaixo do piso de R$ 10: não retidos'
+    if abaixo_piso_irrf:
+        regra += '; IRRF abaixo do piso de R$ 10: não retido'
+
+    avisos = []
+    if calcular and retencoes and tomador_retem and not pagamento_informado \
+            and not pis_cofins_extintos_na_emissao:
+        avisos.append(
+            f"data_pagamento não informada: a retenção foi calculada pela data de emissão "
+            f"({_fmt_data(d_emissao)}). Se o pagamento cair a partir de {_fmt_data(fim_pis_cofins)}, "
+            f"informe data_pagamento (PIS/COFINS deixam de ser retidos).")
+    if pis_cofins_extintos_na_emissao and not pis_cofins_extintos_no_pagamento:
+        avisos.append(
+            f"Nota emitida a partir de {_fmt_data(fim_pis_cofins)} com pagamento em "
+            f"{_fmt_data(d_pagamento)}: PIS/COFINS próprios zerados pela data de emissão, mas "
+            f"retidos pela data do pagamento. Caso de borda: confirme com o contador antes de emitir.")
+    # Mesma convenção do XML: iss_retido 'S'/'N'; no intermediário, booleano
+    if str(nota.get('iss_retido', 'N')).upper() == 'S' \
+            or (nota.get('intermediario') or {}).get('iss_retido'):
+        avisos.append('ISS retido na fonte: ele não está descontado do valor_liquido.')
+
+    total_retido = v_pis_retido + v_cofins_retido + v_csll_retido + v_ir + v_inss
+
     return {
         'v_pis': v_pis_xml, 'v_cofins': v_cofins_xml, 'v_inss': v_inss,
         'v_ir': v_ir, 'v_csll': v_csll_xml, 'tipo_retencao': tipo_retencao,
         'discriminacao': texto_disc,
+        # Rascunho (não vão para o XML)
+        'data_emissao': d_emissao.isoformat(),
+        'data_pagamento': d_pagamento.isoformat(),
+        'data_pagamento_informada': pagamento_informado,
+        'regra_retencao': regra,
+        'retido': {'pis': v_pis_retido, 'cofins': v_cofins_retido, 'csll': v_csll_retido,
+                   'ir': v_ir, 'inss': v_inss},
+        'debito_proprio': {'pis': v_pis_debito, 'cofins': v_cofins_debito},
+        'total_retido': total_retido,
+        'valor_liquido': val_servicos - total_retido,
+        'avisos': avisos,
     }
+
+
+def resumo_retencoes(config, nota):
+    """Resumo das retenções para o rascunho e para a saída JSON (Layouts 1 e 2).
+
+    Mostra no log a data do pagamento e a regra aplicada; os avisos vão também
+    para o stderr, que aparece mesmo com --json-out. Levanta ValueError se
+    data_emissao ou data_pagamento forem inválidas.
+    """
+    r = calcular_retencoes(config, nota)
+    resumo = {
+        'data_emissao': r['data_emissao'],
+        'data_pagamento': r['data_pagamento'],
+        'data_pagamento_informada': r['data_pagamento_informada'],
+        'regra': r['regra_retencao'],
+        'valor_bruto': formata_valor(nota['valor_servicos']),
+        'retido': {k: formata_valor(v) for k, v in r['retido'].items()},
+        'total_retido': formata_valor(r['total_retido']),
+        'valor_liquido': formata_valor(r['valor_liquido']),
+        'debito_proprio': {k: formata_valor(v) for k, v in r['debito_proprio'].items()},
+        'avisos': r['avisos'],
+    }
+    origem = 'informada' if r['data_pagamento_informada'] else 'não informada; usada a emissão'
+    log(f"      Pagamento: {r['data_pagamento']} ({origem})")
+    log(f"      Regra: {r['regra_retencao']}")
+    log(f"      Retido: {resumo['total_retido']} | Líquido: {resumo['valor_liquido']}")
+    for aviso in r['avisos']:
+        print(f"AVISO: {aviso}", file=sys.stderr)
+    return resumo
 
 
 def construir_xml_lote(config, nota, assinatura_rps):
@@ -529,6 +664,11 @@ def emitir_nota(config_file, dados_file, modo, dry_run=False):
     config = carrega_config(config_file)
     nota = carrega_dados_nota(dados_file)
     aplicar_data_emissao(nota)
+    try:
+        resumo = resumo_retencoes(config, nota)
+    except ValueError as e:
+        log(f"❌ {e}")
+        return {"sucesso": False, "erros": [{"codigo": "DATA", "descricao": str(e)}]}
 
     with open(config['certificado'], "rb") as f:
         p12_dados = f.read()
@@ -575,7 +715,8 @@ def emitir_nota(config_file, dados_file, modo, dry_run=False):
         log("\n" + "=" * 60)
         log("  DRY RUN concluído. Nenhum dado foi enviado à Prefeitura.")
         log("=" * 60)
-        return {"sucesso": True, "dry_run": True, "mensagem": "XML gerado localmente, nenhuma nota emitida."}
+        return {"sucesso": True, "dry_run": True, "mensagem": "XML gerado localmente, nenhuma nota emitida.",
+                "retencoes": resumo}
     # ---------------------------------------------------
 
     # Faz escape do XML interno para ser inserido no campo `MensagemXML` (que é string)
@@ -630,7 +771,10 @@ def emitir_nota(config_file, dados_file, modo, dry_run=False):
             f.write(response.text)
 
         if response.status_code == 200:
-            return processar_resposta(response.text)
+            resultado = processar_resposta(response.text)
+            if isinstance(resultado, dict):
+                resultado['retencoes'] = resumo
+            return resultado
         else:
             log(f"❌ Erro de HTTP: {response.status_code}")
             log(response.text[:500])

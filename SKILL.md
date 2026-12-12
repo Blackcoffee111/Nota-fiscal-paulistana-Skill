@@ -61,6 +61,23 @@ Mudança da Prefeitura SP no significado dos campos de tributos federais, vigent
 - **Retenção** = imposto que a fonte pagadora desconta e recolhe em nome do prestador (vira crédito antecipado dele).
 - A retenção PCC (4,65%) feita por operadoras/clientes PJ **quita** o PIS/COFINS próprios do mês; a CSLL pode deixar diferença trimestral.
 
+### Virada de 2027 — PIS/COFINS extintos ✅ implementado
+
+Em **01/01/2027** a CBS substitui o PIS e a COFINS (EC 132/2023 + LC 214/2025). A retenção na fonte acontece no **pagamento**, não na emissão. Por isso o script usa duas datas:
+
+| O que | Decide pela data de | Até 31/12/2026 | A partir de 01/01/2027 |
+|---|---|---|---|
+| Retenção (`<ValorCSLL>` + linha "Retenções Federais") | **pagamento** (`data_pagamento`) | PIS 0,65% + COFINS 3% + CSLL 1% = 4,65% | **só CSLL 1%** |
+| Débito próprio (`<ValorPIS>`/`<ValorCOFINS>`) | **emissão** (`data_emissao`) | 0,65% / 3% | **zero** |
+| IRRF (`<ValorIR>`) | — | 1,5% | 1,5% (não muda) |
+
+- `data_pagamento` é **opcional** no JSON da nota. Sem ela, o script usa a data de emissão e avisa no stderr enquanto a emissão for anterior a 2027.
+- Nota emitida em dezembro de 2026 e paga em 2027: continua com o débito próprio, mas a retenção cai para só CSLL (ex.: R$ 10.000 → CSLL R$ 100 + IRRF R$ 150; líquido R$ 9.750).
+- Com só a CSLL, o piso de R$ 10 vale para ela sozinha: pagamento até R$ 1.000 sai sem retenção de CSLL.
+- Nota emitida a partir de 2027 com pagamento em 2026 (ex.: demonstrativo de dezembro faturado em janeiro) é **caso de borda**: o script avisa; confirme com o contador antes de emitir.
+- A data da virada pode ser sobreposta em `config.json` → `pcc_2026.fim_pis_cofins` (padrão `2027-01-01`).
+- Nota já emitida com a retenção errada: **não** cancele nem substitua sem consultar o contador.
+
 ### Frente 2 — Layout 2 (IBSCBS / Reforma Federal) ✅ implementado
 
 Reforma Tributária do Consumo (EC 132/2023 + LC 214/2025): cria **CBS** (substitui PIS/COFINS) e **IBS** (substitui ISS/ICMS), no grupo XML `<IBSCBS>`. Emissor: `emitir_nfse_v2.py` (Seção 7).
@@ -77,6 +94,7 @@ Reforma Tributária do Consumo (EC 132/2023 + LC 214/2025): cria **CBS** (substi
 | Usuário pergunta sobre IBSCBS / Reforma | Implementado e pronto; em 2026 sem recolhimento (LC 214); obrigatório em 2027 |
 | "Por que `ValorPIS` aparece sem retenção?" | É o **débito próprio**, em vigor desde 2026 |
 | "Por que `ValorCSLL` está maior?" | Agora é a **soma PCC** (4,65%), não só CSLL (1%) |
+| Pagamento a partir de 01/01/2027 (inclusive nota de dezembro/2026) | Informe `"data_pagamento"`: a retenção cai para só CSLL 1% (+ IRRF). Ver "Virada de 2027" |
 | Montar o payload de uma nota | **Sempre** `calcular_retencoes: true`; **nunca** escreva retenção na `discriminacao` (Seção 2) |
 | Nota para **PF sem intermediário** | Sem retenção — só débito próprio. O script zera IRRF/PCC; o esboço não mostra retenção |
 | Nota **sem tomador, com intermediário** (operadora) | **Tem retenção** — o intermediário é a fonte pagadora PJ. Preencha o bloco `intermediario` (Seção 2, Modelo B) |
@@ -136,16 +154,19 @@ Sempre que o usuário solicitar uma ação financeira pela primeira vez (ou se n
 
 **2. Triagem (`tomadores.json`):** leia o cadastro. Se o tomador já existe, puxe CNPJ, endereço e e-mail de lá. Se o cadastro tiver `municipio_prestacao` (IBGE), copie-o para o JSON da nota: o serviço é prestado fisicamente em outra cidade, e esse valor sobrepõe o do `config.json` no `<cLocPrestacao>` do Layout 2 (o ISS continua no município do prestador, via `TributacaoRPS`). Se for novo, peça os dados faltantes.
 
-**3. Simulação financeira (esboço):** calcule os impostos cruzando com o `config.json` e apresente um esboço claro:
+**Data do pagamento:** procure-a no material do pedido (demonstrativo, e-mail do hospital, data de pagamento informada). Se existir, vai no JSON como `"data_pagamento"`. Se não existir e a nota for emitida em 2026, **pergunte** quando o tomador vai pagar: pagamento a partir de 01/01/2027 muda a retenção (ver "Virada de 2027").
+
+**3. Simulação financeira (esboço):** calcule os impostos cruzando com o `config.json` e apresente um esboço claro. Rode antes um `--dry-run --json-out`: o bloco `retencoes` da saída traz a data do pagamento, a regra aplicada (`regra`), os valores retidos e o líquido, e o esboço deve repetir esses números:
 
 > | Item | Alíquota | Valor (R$) |
 > |---|---:|---:|
+> | **Data do pagamento** (e a regra aplicada) | — | DD/MM/AAAA |
 > | **Valor bruto dos serviços** | — | X,XX |
 > | **Débitos próprios (informativos):** | | |
 > | ↳ PIS | 0,65% | informativo |
 > | ↳ COFINS | 3,00% | informativo |
 > | **Retenções (descontam do recebido):** | | |
-> | ↳ Retenção PCC consolidada | 4,65% | −X,XX |
+> | ↳ Retenção PCC consolidada (pagamento a partir de 2027: só CSLL) | 4,65% (ou 1%) | −X,XX |
 > | ↳ IRRF | 1,50% | −X,XX |
 > | **Valor líquido a receber** | | X,XX |
 > | ISS (destacado, não retido no padrão) | 2% | X,XX |
@@ -192,13 +213,15 @@ Para o passo 5, gere um `/tmp/dados_rps_XXX.json` exclusivo para o atendimento.
 > 2. **Nunca** coloque valores de imposto na `discriminacao` — ela é só o texto do serviço (+ a `mensagem_padrao`, que o script anexa).
 > 3. **Quem retém é a fonte pagadora PJ.** Há retenção quando: o **tomador é PJ** (`indicador_tomador: 2`) **OU** há **intermediário** (bloco `intermediario` com CNPJ — operadora/plataforma que paga e retém, mesmo sem tomador identificado). **Não há** retenção para **PF** (`1`) ou exterior (`4`) **sem** intermediário — nesse caso fica só o débito próprio PIS/COFINS. Override: `"tomador_retem": true|false` (ex.: PJ do Simples → `false`).
 > 4. **Piso de R$ 10:** mesmo com fonte pagadora PJ, o script dispensa a retenção abaixo do mínimo legal (CSRF e IRRF de R$ 10 — Lei 10.833 art. 31). Notas de valor baixo podem sair sem retenção: é correto. O débito próprio é mantido.
-> 5. **Confira** ao final: `calcular_retencoes: true`, nenhum imposto na `discriminacao`, e `intermediario` preenchido quando o pagamento vem via operadora.
+> 5. **Data do pagamento:** `"data_pagamento": "AAAA-MM-DD"` (aceita também `DD/MM/AAAA`). Pago a partir de 01/01/2027, só a CSLL é retida; o débito próprio de PIS/COFINS segue a data de emissão. Sem o campo, vale a data de emissão. Ver "Virada de 2027".
+> 6. **Confira** ao final: `calcular_retencoes: true`, nenhum imposto na `discriminacao`, `intermediario` preenchido quando o pagamento vem via operadora, e `data_pagamento` quando ela for conhecida.
 
 ### Modelo A — Tomador identificado (PJ ou PF)
 ```json
 {
   "numero_rps": <Lido_do_contador_rps.txt>,
   "data_emissao": "AAAA-MM-DD",
+  "data_pagamento": "AAAA-MM-DD",   // (opcional) decide a retenção; sem ela, vale a emissão
   "status_rps": "N",
   "iss_retido": "N",
   "calcular_retencoes": true,
@@ -224,6 +247,7 @@ Para serviços pagos por **operadora/plataforma** (ex.: plano de saúde), sem to
 {
   "numero_rps": <Lido_do_contador_rps.txt>,
   "data_emissao": "AAAA-MM-DD",
+  "data_pagamento": "AAAA-MM-DD",   // (opcional) data do pagamento da operadora
   "status_rps": "N",
   "iss_retido": "N",
   "calcular_retencoes": true,
@@ -263,8 +287,13 @@ Quando o usuário pedir um relatório/balanço (ex.: "feche a contabilidade do m
 ## 5. Tratamento da Saída (stdout JSON)
 Os scripts sempre retornam JSON. Emissão:
 ```json
-{ "sucesso": true, "notas_geradas": [{"numero": "8952", "url_pdf": "https://..."}] }
+{ "sucesso": true, "notas_geradas": [{"numero": "8952", "url_pdf": "https://..."}],
+  "retencoes": { "data_pagamento": "2027-01-21", "regra": "pagamento a partir de 01/01/2027: só CSLL 1% + IRRF 1,5% ...",
+                 "retido": {"pis": "0.00", "cofins": "0.00", "csll": "180.00", "ir": "270.00", "inss": "0.00"},
+                 "total_retido": "450.00", "valor_liquido": "17550.00", "avisos": [] } }
 ```
+O bloco `retencoes` também sai no `--dry-run`: use-o para montar o esboço (Seção 1, passo 3). Os `avisos` saem ainda no stderr; leve-os ao usuário.
+
 Cancelamento:
 ```json
 { "sucesso": true, "mensagem": "NF-e 642 cancelada com sucesso!" }
@@ -286,6 +315,7 @@ Quando o retorno for `"sucesso": false`, traduza para linguagem simples e propon
 | **1050** | Certificado inválido | Verificar validade do `.p12` (ver abaixo); renovar com a AC se expirado |
 | **1056 / 1057** | Inscrição municipal ou assinatura RPS incorreta | Conferir IM no portal; verificar acentos/quebras na discriminação (Seção 2) |
 | **1206** | Intermediário em formato inválido | Verificar o bloco `intermediario` no JSON |
+| **1999** | "Nullable object must have a value" (Layout 2): erro interno da Prefeitura | Não é o payload. Em 12/12/2026 a homologação v2 deu 1999 em todo RPS com a data do dia; o mesmo RPS com a data anterior passou, e o Layout 1 passou. Tente mais tarde |
 
 ### 🛡️ Validação preventiva do certificado
 **Antes** de qualquer emissão (se não checou recentemente), valide a expiração do certificado:
@@ -315,6 +345,7 @@ O `emitir_nfse_v2.py` aceita **o mesmo payload da Seção 2**, sem adaptação:
 - `valor_servicos` = valor **BRUTO** da nota (não subtrair retenções). Vira o `<ValorFinalCobrado>` do XML (o RPS v2 não tem `<ValorServicos>`). `valor_final_cobrado` também é aceito.
 - `"calcular_retencoes": true` → mesmo cálculo do Layout 1 (`calcular_retencoes()` em `emitir_nfse.py`): regra PCC 2026, piso de R$ 10, retenção só com fonte pagadora PJ (tomador PJ **ou** intermediário), linha "Retenções Federais" na discriminação. No v2 os 5 campos (`ValorPIS/COFINS/INSS/IR/CSLL`) são obrigatórios e saem `0.00` quando não há valor.
 - `data_emissao` omitida = hoje (mesma salvaguarda do Layout 1).
+- `data_pagamento` (opcional) decide a retenção de PIS/COFINS na virada de 2027, igual ao Layout 1. A homologação aceitou os três formatos: pago em 2026; emitida em 2026 e paga em 2027; e PIS/COFINS zerados com só a CSLL retida.
 - Bloco `intermediario` (tomador não identificado + intermediário PJ) funciona igual ao Layout 1.
 - `valor_ipi` (0 p/ serviços), `exigibilidade_suspensa` (0), `pagamento_parcelado_antecipado` (0) — opcionais, padrão 0.
 - Os códigos IBSCBS (`nbs`, `c_ind_op`, `cclasstrib`) e o município da prestação (`municipio_prestacao`, IBGE) vêm do `config.json` → bloco `ibscbs`. Um `municipio_prestacao` no JSON da nota sobrepõe o do config.

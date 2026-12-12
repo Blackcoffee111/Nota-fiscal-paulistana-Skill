@@ -49,7 +49,7 @@ import emitir_nfse as v1
 from emitir_nfse import (
     formata_valor, limpa_documento, carrega_config, carrega_dados_nota,
     processar_resposta, assinar_lote, log,
-    calcular_retencoes, aplicar_data_emissao,
+    calcular_retencoes, aplicar_data_emissao, resumo_retencoes,
 )
 
 load_dotenv(override=True)
@@ -353,6 +353,12 @@ def emitir_nota_v2(config_file, dados_file, modo, dry_run=False, validar=True):
     if not nota.get('valor_servicos'):
         nota['valor_servicos'] = (nota.get('valor_final_cobrado')
                                   or nota.get('valor_inicial_cobrado') or 0)
+    # Data do pagamento e regra de retenção (transição PIS/COFINS → CBS em 2027)
+    try:
+        resumo = resumo_retencoes(config, nota)
+    except ValueError as e:
+        log(f"❌ {e}")
+        return {"sucesso": False, "erros": [{"codigo": "DATA", "descricao": str(e)}]}
 
     senha = os.environ.get("NFSE_CERT_PASSWORD") or config.get('senha_certificado', '')
     if not senha:
@@ -396,7 +402,8 @@ def emitir_nota_v2(config_file, dados_file, modo, dry_run=False, validar=True):
             print('\n'.join(l for l in pretty.splitlines() if l.strip() and not l.strip().startswith('<?xml')))
         except Exception:
             print(xml_assinado)
-        return {"sucesso": True, "dry_run": True, "mensagem": "XML v2 gerado localmente."}
+        return {"sucesso": True, "dry_run": True, "mensagem": "XML v2 gerado localmente.",
+                "retencoes": resumo}
 
     xml_escapado = (xml_assinado.replace('&', '&amp;').replace('<', '&lt;')
                     .replace('>', '&gt;').replace('"', '&quot;'))
@@ -431,7 +438,10 @@ def emitir_nota_v2(config_file, dados_file, modo, dry_run=False, validar=True):
             f.write(resp.text)
         log("[6/6] Processando resposta...")
         if resp.status_code == 200:
-            return processar_resposta(resp.text)
+            resultado = processar_resposta(resp.text)
+            if isinstance(resultado, dict):
+                resultado['retencoes'] = resumo
+            return resultado
         log(f"❌ HTTP {resp.status_code}")
         return {"sucesso": False, "erros": [{"codigo": str(resp.status_code), "descricao": "Erro HTTP"}]}
     finally:
