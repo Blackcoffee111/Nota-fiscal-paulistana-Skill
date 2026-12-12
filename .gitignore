@@ -1,27 +1,31 @@
-# Ambientes Virtuais e Cache
+# Ambientes virtuais e cache
 venv/
+.venv*/
 __pycache__/
 *.pyc
 
-# Arquivos Sensíveis (NUNCA SUBIR PARA O GITHUB)
+# Arquivos sensíveis (NUNCA SUBIR PARA O GITHUB)
 *.p12
+*.pfx
 .env
-# Notas fiscais reais (PDFs), backups de código e extratos/listas locais
+
+# Dados pessoais de quem usa a skill. Os modelos versionados são
+# config.example.json, tomadores.example.json e contador_rps.example.txt;
+# o instalar.sh copia cada um para o nome abaixo na primeira vez.
+config.json
+tomadores.json
+contador_rps.txt
+tomadores_preferenciais.txt
+nfse_contabilidade.json
+
+# Notas fiscais reais (PDFs), backups e respostas da Prefeitura
 NFSe_*.pdf
 *.bak
 resposta_*.xml
-tomadores_preferenciais.txt
 
-# Arquivos de Debug e Temporários
+# Arquivos de debug e temporários
 debug_*.xml
 /tmp/
 
-# Sistema Operacional
+# Sistema operacional
 .DS_Store
-
-# Dados Locais (Opcional: Descomente se não quiser subir o banco de clientes e contadores pro github)
-# tomadores.json
-# contador_rps.txt
-# dados_nota.json
-
-nfse_contabilidade.json

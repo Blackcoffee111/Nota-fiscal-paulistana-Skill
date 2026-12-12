@@ -1,146 +1,175 @@
-# Robô de Notas Fiscais (NFS-e São Paulo) para OpenClaw
+# NFS-e São Paulo pelo Claude
 
-Este pacote dá ao seu assistente virtual (OpenClaw) a capacidade de **emitir, cancelar e baixar relatórios** de Notas Fiscais de Serviço (NFS-e) direto no sistema da Prefeitura de São Paulo — tudo pelo chat, conversando em português.
+Skill para o **Claude Code** emitir, cancelar e consultar **Notas Fiscais de Serviço eletrônicas (NFS-e) da Prefeitura de São Paulo**, conversando em português. Ela fala direto com o webservice oficial da Prefeitura, usando o certificado digital da sua empresa, e calcula sozinha o ISS, as retenções federais e o IBS/CBS da Reforma Tributária.
 
-Você **não precisa ser programador** para usar. O próprio robô faz a configuração com você, passo a passo.
+Antes de emitir, o Claude sempre mostra um rascunho da nota (valor bruto, retenções e líquido) e só emite com o seu "pode emitir".
 
 ---
 
 ## 📑 Índice
 
-- [Início rápido (instalação)](#-início-rápido-instalação)
-- [Configuração manual (avançado)](#️-configuração-manual-para-usuários-avançados)
-- [Novidades 2026 — a Reforma Tributária](#-novidades-2026--a-reforma-tributária)
-  - [Layout 1 (PCC) e Layout 2 (IBSCBS): qual usar](#qual-layout-usar--em-2026-é-você-quem-escolhe)
-  - [Os códigos fiscais do Layout 2 e como achá-los](#-os-códigos-fiscais-do-layout-2-e-como-achá-los)
-- [Documentação e fontes oficiais](#-documentação-e-fontes-oficiais)
+- [O que você precisa](#-o-que-você-precisa)
+- [Instalação](#-instalação)
+- [Como usar](#-como-usar)
+- [Segurança e privacidade](#-segurança-e-privacidade)
+- [Atualizar](#-atualizar)
+- [O que a skill sabe (2026–2027)](#-o-que-a-skill-sabe-20262027)
+- [Limites e aviso](#️-limites-e-aviso)
+- [Instruções para o agente](#-instruções-para-o-agente-instalação)
 
 ---
 
-## 🚀 Início rápido (instalação)
+## ✅ O que você precisa
 
-A forma mais fácil é deixar o **robô configurar tudo** — ele tem um assistente embutido. Não precisa abrir nenhum arquivo de código.
-
-### 1. Coloque a pasta no lugar certo
-Copie todos estes arquivos para a "Central de Habilidades" (Skills) do seu OpenClaw — normalmente em `workspace/skills/` (ex.: crie a pasta `faturamento_sp` lá dentro e ponha tudo nela).
-
-### 2. Chame o robô e deixe ele te guiar
-Abra o chat e diga algo como *"Emita uma nota"* ou *"Preciso testar a skill de nota fiscal"*. Na primeira vez, o robô percebe que ainda não está configurado e conduz a instalação:
-
-- **Instala as dependências** automaticamente (bibliotecas Python necessárias).
-- **Entrevista você** pelo chat: pede CNPJ, Inscrição Municipal, Código de Serviço e a alíquota de ISS. Se você não souber a alíquota, ele pesquisa e sugere.
-- **Prepara o arquivo de senha** (`.env`) e te orienta a preenchê-lo.
-
-### 3. Adicione seu Certificado Digital e a senha
-São as duas únicas etapas manuais, por segurança:
-
-- **Certificado:** copie seu arquivo `.p12` (ou `.pfx`) para dentro da pasta do projeto. O robô pergunta o nome do arquivo no chat.
-- **Senha:** ela mora num arquivo oculto chamado **`.env`** (começa com ponto). Abra-o num editor de texto e troque o lado direito do `=`:
-  ```
-  NFSE_CERT_PASSWORD=suasenhaverdadeira
-  ```
-  > 💡 No Mac, arquivos que começam com ponto ficam ocultos. Aperte `Command + Shift + .` para vê-los.
-  >
-  > 🔒 Por segurança, o robô **nunca lê** a sua senha — ele assume que você a preencheu e segue para a validação.
-
-### 4. Teste de validação ("Batismo de Fogo")
-Com certificado e senha no lugar, o robô faz automaticamente uma **emissão de teste de R$ 150,00** (modo teste, não gera nota real) para confirmar que a assinatura digital e a conexão com a Prefeitura funcionam. Passou no teste, você está pronto para emitir notas reais.
-
-### ⚙️ Configuração manual (para usuários avançados)
-Se preferir não usar o assistente, edite o **`config.json`** à mão:
-- Troque os campos `"MEUCNPJ"`, `"Minhainscricao"`, `"Meucodigo"` e `"MEUCertificado.p12"` pelos seus dados reais.
-- Em `"aliquota_servicos"`, use formato decimal (ex.: `0.02` para 2%).
+- **Empresa prestadora de serviço inscrita em São Paulo (capital)**: CNPJ e Inscrição Municipal (CCM).
+- **Certificado digital A1 da empresa** (arquivo `.pfx` ou `.p12`) e a senha dele. Certificado A3 (token ou cartão) não serve.
+- **Claude Code**: no app do Claude para computador (aba **Code**), no terminal ou na extensão do VS Code. O chat comum do claude.ai não serve, porque a skill roda programas no seu computador.
+- **Python 3.12 ou mais novo** e **git**. Se faltar algum, o Claude ajuda a instalar.
 
 ---
 
-## 🎉 Novidades 2026 — a Reforma Tributária
+## 🚀 Instalação
 
-A versão 2.0 adapta o robô às mudanças tributárias de 2026, em duas frentes — **ambas implementadas e validadas** contra a homologação da Prefeitura (`{"sucesso": true}`).
+Abra o Claude Code e cole:
 
-### Frente 1 — Layout 1 com a nova sistemática PCC (em produção)
+> Instale a skill de NFS-e de São Paulo deste repositório: https://github.com/Blackcoffee111/Nota-fiscal-paulistana-Skill — siga as "Instruções para o agente" do README.
 
-Desde **01/01/2026**, a Prefeitura mudou o significado dos campos de PIS, COFINS e CSLL na NFS-e. O robô já emite no formato novo:
+O Claude baixa a skill para uma pasta no seu computador (sugestão: `~/nfse-sp`), instala o que precisa e depois **conversa com você** para configurar:
 
-| Campo | O que passou a significar |
-|---|---|
-| `<ValorPIS>` | **Débito próprio** do prestador (sempre preenchido). Lucro Presumido: 0,65% |
-| `<ValorCOFINS>` | **Débito próprio** (sempre preenchido). Lucro Presumido: 3% |
-| `<ValorCSLL>` | **Soma das retenções** PIS+COFINS+CSLL (4,65%), quando há retenção |
-| `<TipoRetencao>` | Anunciado pela Prefeitura, mas o webservice ainda não aceita — mantido desligado por flag |
+1. **Dados da empresa:** CNPJ, Inscrição Municipal, código de serviço, alíquota de ISS, série e número do RPS e regime tributário. Se não souber algum, ele ajuda a descobrir.
+2. **Duas etapas que você faz à mão, por segurança:**
+   - **Certificado:** copiar o arquivo `.pfx`/`.p12` para a pasta da skill.
+   - **Senha:** abrir o arquivo oculto **`.env`** da pasta num editor de texto e trocar o lado direito do `=`:
+     ```
+     NFSE_CERT_PASSWORD=suasenhaverdadeira
+     ```
+     > 💡 No Mac, arquivos que começam com ponto ficam ocultos no Finder. Aperte `Command + Shift + .` para vê-los.
+     >
+     > 🔒 O Claude **nunca lê** esse arquivo. O programa carrega a senha sozinho.
+3. **Teste na homologação:** com tudo no lugar, o Claude faz uma emissão de teste de R$ 150,00 no ambiente de testes da Prefeitura. Ela confere a assinatura digital e a conexão e **não gera nota real**. Passou, está pronto.
 
-**Na prática para você:** suas notas saem normalmente; muda só a estrutura interna do XML, que agora permite à Receita cruzar seus débitos próprios com as retenções dos tomadores. Detalhes em [`SP_PCC_2026.md`](SP_PCC_2026.md).
+Depois de instalada, a skill aparece no Claude Code como `/nfse-sp`. Você não precisa digitar isso: basta pedir a nota.
 
-### Frente 2 — Layout 2 (IBSCBS): os novos impostos da Reforma
+---
 
-A Reforma Tributária (EC 132/2023 + LC 214/2025) cria dois impostos que substituirão os atuais:
+## 💬 Como usar
 
-- **CBS** → substitui PIS + COFINS (federal)
-- **IBS** → substitui ISS + ICMS (estadual/municipal)
+Peça em português, do seu jeito. Exemplos:
 
-Os dois funcionam igual e andam juntos (por isso "IBSCBS" — o *IVA Dual* brasileiro). Na NFS-e aparecem no **Layout 2**. O emissor é o script **`emitir_nfse_v2.py`**, separado do `emitir_nfse.py`, e está **validado de ponta a ponta**.
+- *"Emita uma nota de R$ 1.500 para a Empresa X, CNPJ 12.345.678/0001-90, referente às consultas de novembro."*
+- *"Faz a nota do Hospital Y deste mês, mesmo valor da última."* (depois que o tomador estiver cadastrado)
+- *"Cadastre o tomador Clínica Z: CNPJ …, endereço …"*
+- *"Cancele a nota 123."*
+- *"Gere o extrato das notas de novembro para o contador."*
+- *"Quando vence o meu certificado?"*
 
-### Qual layout usar — em 2026 é VOCÊ quem escolhe
+O Claude busca o cliente no cadastro (`tomadores.json`), calcula os impostos, mostra o rascunho, espera a sua aprovação, emite e devolve o número da NFS-e com o link oficial da nota (e o PDF, se você quiser).
 
-| Período | Regra |
-|---|---|
-| **2026** | **Os dois layouts são válidos** (posição oficial da Prefeitura). O Layout 2 destaca IBS/CBS, mas como valores **informativos** — você **não paga nada a mais** (a LC 214 dispensa o recolhimento neste ano). |
-| **2027+** | **Layout 2 obrigatório** — a CBS passa a ser cobrada e o PIS/COFINS são extintos. |
+---
 
-> 🤖 **O robô pergunta qual layout usar** ao emitir uma nota em 2026. Se você definir uma preferência fixa, ele a salva no `config.json` (`"layout_preferido": "1"` ou `"2"`) e para de perguntar. A partir de 2027 ele usa o Layout 2 sozinho.
+## 🔒 Segurança e privacidade
 
-**Vale antecipar o Layout 2 em 2026?** É opcional, mas um bom ensaio sem risco: valida toda a integração antes da obrigatoriedade de 2027, sem custo. A abordagem **híbrida** (emitir real no Layout 1 + testar o Layout 2 em modo teste) é a mais segura.
+- **A senha do certificado fica no `.env`**, só no seu computador. O Claude não lê nem exibe esse arquivo.
+- **Seus dados não vão para o GitHub.** `config.json` (empresa), `tomadores.json` (clientes), `contador_rps.txt`, `.env`, o certificado e os PDFs das notas estão no `.gitignore`. O repositório só tem os modelos (`*.example.*`).
+- **Conexão só com a Prefeitura.** Os programas falam apenas com o servidor da NFS-e de São Paulo (`nfe.prefeitura.sp.gov.br`).
+- **Nada sai sem você aprovar.** Nota real e cancelamento só depois do seu "sim". O Claude também não manda e-mail por você sem pedido.
+- Não guarde a pasta da skill em pasta sincronizada com a nuvem (iCloud Drive, OneDrive, Dropbox): o certificado e a senha iriam junto.
 
-**Marco crítico: 01/01/2027** — quando o Layout 2 passa a ser obrigatório. Já está pronto para esse dia.
+---
 
-### 🔑 Os códigos fiscais do Layout 2 (e como achá-los)
+## 🔄 Atualizar
 
-O Layout 2 exige três códigos que classificam o serviço para o IBS/CBS:
+Peça: *"Atualize a skill de NFS-e."* O Claude roda `git pull` na pasta. Seus dados (configuração, clientes, contador, certificado, senha) ficam fora do git e não são tocados.
 
-| Código | O que é | Onde fica |
+---
+
+## 🎉 O que a skill sabe (2026–2027)
+
+### Dois layouts de nota
+
+| Layout | O que tem | Quando vale |
 |---|---|---|
-| **NBS** | Nomenclatura Brasileira de Serviços (9 díg.) — *que serviço é* | `config.json` → `ibscbs.nbs` |
-| **cIndOp** | Indicador de operação (6 díg.) — *onde o imposto é devido* | `ibscbs.c_ind_op` |
-| **cClassTrib** | Classificação tributária (6 díg.) — *como tributa / se tem redução* | `ibscbs.cclasstrib` |
+| **Layout 1** | Só ISS + retenções federais | Válido até 31/12/2026 |
+| **Layout 2** | Também o **IBS/CBS** da Reforma Tributária | Opcional em 2026 (valores só informativos, você não paga nada a mais); **obrigatório a partir de 01/01/2027** |
 
-**Já configurados e validados para MEDICINA (item 04.01 da LC 116):**
-- `nbs = 123012200` (serviços médicos especializados)
-- `c_ind_op = 030101` (local da prestação)
-- `cclasstrib = 200029` (saúde humana, Anexo III — **com redução de alíquota**)
+Em 2026 o Claude pergunta qual layout usar (ou segue a preferência gravada). A partir de 2027 usa o Layout 2 sozinho. Os dois foram validados na homologação e em produção.
 
-**Como achar para qualquer serviço:**
-1. Abra o **Anexo VIII** (tabela de correlação), já arquivado em [`schemas_oficiais_sp/`](schemas_oficiais_sp/) ou baixe em [gov.br/nfse → documentação técnica → RTC](https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc).
-2. Abra a aba **"tabela geral"**.
-3. Procure pelo **Item da LC 116** do seu serviço (medicina = grupo `04.xx`) ou pela descrição.
-4. Leia as colunas **NBS**, **INDOP** (=cIndOp) e **cClassTrib**.
-5. No `config.json`, escreva o NBS sem pontos (`1.2301.22.00` → `123012200`).
+### PIS, COFINS e CSLL desde 2026 (sistemática PCC)
 
-> ⚠️ **Saúde tem redução de alíquota.** Médicos/clínicas usam `cClassTrib 200029`, **não** `000001` (tributação integral) — usar o código errado paga imposto a mais. Os itens 04.01 (medicina) e 04.03 (clínica/hospital) têm a **mesma tributação**; muda só o NBS.
+| Campo da nota | O que significa |
+|---|---|
+| `ValorPIS` / `ValorCOFINS` | **Débito próprio** do prestador, sempre preenchido (Lucro Presumido: 0,65% e 3%) |
+| `ValorCSLL` | **Soma das retenções** PIS + COFINS + CSLL (4,65%), quando o tomador é pessoa jurídica |
+| `ValorIR` | IRRF retido (1,5%) |
 
----
+O programa aplica as regras: retenção só quando quem paga é pessoa jurídica (tomador PJ ou operadora intermediária); sem retenção para pessoa física; piso legal de R$ 10. Detalhes em [`SP_PCC_2026.md`](SP_PCC_2026.md).
 
-## 📚 Documentação e fontes oficiais
+### Virada de 2027: PIS e COFINS acabam
 
-**Guias internos:**
-- [`SP_PCC_2026.md`](SP_PCC_2026.md) — detalhes do Layout 1 / sistemática PCC
-- [`MIGRATION_RTC_2026.md`](MIGRATION_RTC_2026.md) e [`RTC_2026_README.md`](RTC_2026_README.md) — detalhes do Layout 2 / IBSCBS
+Em 01/01/2027 a CBS substitui o PIS e a COFINS. A retenção segue a **data do pagamento**:
 
-**Fontes oficiais arquivadas** (base normativa, snapshot de 06/2026):
-- [`fontes_oficiais_prefeitura/`](fontes_oficiais_prefeitura/) — manual do WebService v3.3 e XSDs dos layouts 1 e 2
-- [`schemas_oficiais_sp/`](schemas_oficiais_sp/) — XSDs v02 (validação local) + **Anexo VIII** (tabela de correlação de códigos)
+| Pagamento | Retenção |
+|---|---|
+| Até 31/12/2026 | PIS 0,65% + COFINS 3% + CSLL 1% (4,65%) + IRRF 1,5% |
+| A partir de 01/01/2027 (inclusive nota emitida em dezembro) | Só CSLL 1% + IRRF 1,5% |
 
-**Como o robô se comporta** (definido em `SKILL.md`):
-- Pergunta qual layout usar e explica a diferença entre débito próprio e retenção
-- Monta o esboço financeiro com as retenções nos campos certos (nunca só no texto)
-- Aplica corretamente as regras de PF, PJ e intermediário de serviço
-- Valida a validade do certificado e avisa quando faltarem ≤ 30 dias para expirar
-- Reconhece os erros comuns da Prefeitura (260, 1001, 1050, 1056/1057, 1206, 630, 268) e sugere a correção
+Por isso o Claude pergunta quando o cliente vai pagar, se a informação não estiver no pedido.
 
-### Estrutura das branches
-```
-main                  ← tudo: Layout 1 (produção) + Layout 2 (pronto p/ 2027)
-rtc-2026-layout-v2    ← histórico do desenvolvimento do Layout 2 (já consolidado na main)
-```
+### Códigos do IBS/CBS (Layout 2)
+
+O Layout 2 pede três códigos que classificam o serviço: **NBS** (que serviço é), **cIndOp** (onde o imposto é devido) e **cClassTrib** (como tributa). Para **medicina** (item 04.01 da LC 116) eles já vêm validados no modelo: NBS `123012200`, cIndOp `030101` e cClassTrib `200029` (saúde, **com redução de alíquota**). Para outros serviços, o Claude consulta a tabela oficial (Anexo VIII, arquivada em [`schemas_oficiais_sp/`](schemas_oficiais_sp/)) e confirma com você. Se o seu contador indicar outros códigos, valem os dele.
+
+### Documentação e fontes oficiais
+
+- [`SKILL.md`](SKILL.md): as instruções completas que o Claude segue
+- [`SP_PCC_2026.md`](SP_PCC_2026.md): Layout 1 e sistemática PCC
+- [`MIGRATION_RTC_2026.md`](MIGRATION_RTC_2026.md) e [`RTC_2026_README.md`](RTC_2026_README.md): Layout 2 e IBS/CBS
+- [`fontes_oficiais_prefeitura/`](fontes_oficiais_prefeitura/): manual do WebService v3.3 e XSDs oficiais
+- [`schemas_oficiais_sp/`](schemas_oficiais_sp/): XSDs v02 (validação local) e o Anexo VIII
 
 ---
 
-Para emitir, é só pedir no chat — por exemplo: *"Emita uma nota de R$ 1.500 para a AMIL"*. O robô cuida do cálculo dos impostos, monta a nota, pede sua aprovação e devolve o link do PDF oficial da Prefeitura.
+## ⚠️ Limites e aviso
+
+- Só para a **Prefeitura de São Paulo (capital)**. Outras cidades usam outros sistemas.
+- Validada em produção numa **sociedade médica do Lucro Presumido** (ISS 2% pago por guia, sem retenção de ISS). **Lucro Real** é configurável. **Simples Nacional não foi validado.** Em qualquer caso diferente, confirme com o seu contador antes da primeira nota real.
+- Não é assessoria contábil. Enquadramento, regime e retenções são decisões do seu contador; a skill aplica o que estiver configurado.
+
+---
+
+## 🤖 Instruções para o agente (instalação)
+
+Siga estes passos na ordem. Fale com o usuário em português do Brasil.
+
+1. **Pasta.** Pergunte onde instalar e sugira `~/nfse-sp`. Recuse pastas sincronizadas com a nuvem (iCloud Drive, "Documentos"/"Mesa" com iCloud, OneDrive, Dropbox), porque o certificado e a senha ficarão nela.
+2. **Baixar:**
+   ```bash
+   git clone https://github.com/Blackcoffee111/Nota-fiscal-paulistana-Skill.git ~/nfse-sp
+   ```
+3. **Instalar.**
+   - **macOS / Linux:**
+     ```bash
+     bash ~/nfse-sp/instalar.sh
+     ```
+     O script acha um Python 3.12+, cria o `.venv`, instala as dependências, cria `config.json`, `tomadores.json`, `contador_rps.txt` e `.env` a partir dos modelos (nunca sobrescreve), liga a pasta em `~/.claude/skills/nfse-sp` e roda um autoteste offline. Pode rodar de novo sem risco. Se reclamar do Python, instale um 3.12+ (macOS: `brew install python@3.13` ou o instalador de https://www.python.org/downloads/) e rode outra vez.
+   - **Windows (PowerShell):** os mesmos passos à mão:
+     ```powershell
+     cd $HOME\nfse-sp
+     py -3.13 -m venv .venv            # ou py -3.12
+     .venv\Scripts\python.exe -m pip install -r requirements.txt
+     if (!(Test-Path config.json))      { Copy-Item config.example.json config.json }
+     if (!(Test-Path tomadores.json))   { Copy-Item tomadores.example.json tomadores.json }
+     if (!(Test-Path contador_rps.txt)) { Copy-Item contador_rps.example.txt contador_rps.txt }
+     if (!(Test-Path .env))             { Copy-Item env.example .env }
+     New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+     New-Item -ItemType Junction -Path "$HOME\.claude\skills\nfse-sp" -Target "$HOME\nfse-sp"
+     .venv\Scripts\python.exe emitir_nfse_v2.py --selftest
+     ```
+     No Windows, use `.venv\Scripts\python.exe` onde o `SKILL.md` diz `.venv/bin/python`.
+4. **Configurar.** Leia o [`SKILL.md`](SKILL.md) e faça a **Seção 0 (assistente de configuração)**: dados da empresa, série e número do RPS, regime, códigos do Layout 2, a etapa manual do certificado e da senha, e o teste na homologação. Não emita nota real antes do teste passar.
+5. **Concluir.** Diga ao usuário que a skill está pronta e aparece como `/nfse-sp`. Se ela não aparecer na lista de skills, ele deve abrir uma nova sessão do Claude Code.
+
+**Regras durante a instalação e o uso:**
+- Nunca leia, exiba nem copie o `.env` ou a senha do certificado.
+- Nunca faça commit nem publique `config.json`, `tomadores.json`, `contador_rps.txt`, `.env`, o certificado ou os PDFs.
+- Teste (`--modo teste`) e `--dry-run` não emitem nota nem mexem no contador; emissão real (`--modo producao`) só com aprovação explícita do usuário.
